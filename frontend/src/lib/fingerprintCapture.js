@@ -1,4 +1,4 @@
-import { assessRidges, enhanceRidges, paintImpression } from './fingerprint.js';
+import { assessRidges, enhanceRidges, findThumbPad, paintImpression } from './fingerprint.js';
 
 const MAX_SIDE = 1200;
 const MAX_UPLOAD_BYTES = 3 * 1024 * 1024;
@@ -22,28 +22,71 @@ function pixels(canvas) {
   return canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, canvas.width, canvas.height);
 }
 
-function checkSource(source, crop) {
-  let best, previousSize;
-  // The spacing of the photographed lines changes with lens, distance and
-  // framing. Assess more than one sampling scale without enlarging the image.
+function grade(quality) {
+  if (!quality.ok) return 0;
+  return quality.reason === 'limited' ? 1 : 2;
+}
+
+function isBetter(next, best) {
+  if (!best) return true;
+  const difference = grade(next) - grade(best);
+  return difference ? difference > 0 : next.score > best.score;
+}
+
+function checkSource(source, crop, thumb = false) {
+  const probes = [];
+  const widths = new Set();
+  let best;
   for (const size of [360, 230, 500]) {
     const canvas = fitCanvas(source, crop, size);
-    if (previousSize === canvas.width) continue;
-    previousSize = canvas.width;
-    const quality = assessRidges(pixels(canvas));
+    if (widths.has(canvas.width)) continue;
+    widths.add(canvas.width);
+    const image = pixels(canvas);
+    const quality = assessRidges(image);
     if (quality.ok) return quality;
-    if (!best || quality.score > best.score) best = quality;
+    if (isBetter(quality, best)) best = quality;
+    if (thumb) probes.push(image);
+  }
+  for (const image of probes) {
+    const quality = assessRidges(image, { local: true });
+    if (quality.ok) return quality;
   }
   return best;
 }
 
-function checkCanvas(canvas) {
-  return checkSource(canvas, { x: 0, y: 0, width: canvas.width, height: canvas.height });
+function checkCanvas(canvas, thumb = false) {
+  return checkSource(canvas, { x: 0, y: 0, width: canvas.width, height: canvas.height }, thumb);
 }
 
-function candidate(source, crop) {
+function frameArea(source, guide, thumb) {
+  if (!thumb) return { crop: guide, pad: null, canKeepPhoto: false };
+  const small = pixels(fitCanvas(source, guide, 74));
+  const pad = findThumbPad(small);
+  // An original colour or monochrome photo can be manually reviewed even if
+  // the automatic check is unsure. An empty frame or a bare ink outline is not
+  // offered as a usable thumb attachment.
+  let tones = 0, sum = 0, squares = 0;
+  for (let i = 0; i < small.data.length; i += 4) {
+    const v = 0.25 * small.data[i] + 0.62 * small.data[i + 1] + 0.13 * small.data[i + 2];
+    if (v < 12 || v > 243) continue;
+    tones++;
+    sum += v;
+    squares += v * v;
+  }
+  const n = tones || 1;
+  const canKeepPhoto = Boolean(pad) || (tones > 0.42 * small.width * small.height
+    && squares / n - (sum / n) ** 2 > 18);
+  const crop = pad ? {
+    x: guide.x + pad.x * guide.width, y: guide.y + pad.y * guide.height,
+    width: pad.width * guide.width, height: pad.height * guide.height,
+  } : guide;
+  return { crop, pad, canKeepPhoto };
+}
+
+function candidate(source, guide, thumb) {
+  const { crop, pad, canKeepPhoto } = frameArea(source, guide, thumb);
   const canvas = fitCanvas(source, crop);
-  return { canvas, quality: checkCanvas(canvas) };
+  return { canvas, pad, canKeepPhoto, thumb, quality: checkCanvas(canvas, thumb) };
 }
 
 // Map the actual guide through CSS object-fit: cover, including the cropped-off
@@ -64,10 +107,12 @@ export function guideCrop(video, oval) {
   };
 }
 
-export function checkLiveFrame(video, oval) {
+export function checkLiveFrame(video, oval, mode = 'thumb') {
   const crop = guideCrop(video, oval);
   if (!crop || video.readyState < 2) return null;
-  return checkSource(video, crop);
+  // Evaluate the same crop and resampling as the saved frame so feedback
+  // agrees with the review even when a narrow finger fills only half the oval.
+  return candidate(video, crop, mode === 'thumb').quality;
 }
 
 function centeredCrop(width, height, aspect, fraction = 1) {
@@ -105,18 +150,18 @@ async function withTimeout(promise, ms) {
 
 function better(a, b) {
   if (!a) return b;
-  if (a.quality.ok !== b.quality.ok) return b.quality.ok ? b : a;
-  return b.quality.score > a.quality.score ? b : a;
+  return isBetter(b.quality, a.quality) ? b : a;
 }
 
-export async function bestCameraFrame(video, oval, track, current) {
+export async function bestCameraFrame(video, oval, track, current, mode = 'thumb') {
+  const thumb = mode === 'thumb';
   let best;
   for (let i = 0; i < 3; i++) {
     if (i) await delay(100);
     if (!current()) return null;
     const crop = guideCrop(video, oval);
     if (!crop || video.readyState < 2) continue;
-    best = better(best, candidate(video, crop));
+    best = better(best, candidate(video, crop, thumb));
   }
 
   // takePhoto can offer more detail than the video stream. Keep the best
@@ -135,7 +180,7 @@ export async function bestCameraFrame(video, oval, track, current) {
         return candidate(image, {
           x: visible.x + crop.x * scale, y: visible.y + crop.y * scale,
           width: crop.width * scale, height: crop.height * scale,
-        });
+        }, thumb);
       });
       if (still) best = better(best, still);
     } catch {
@@ -146,19 +191,20 @@ export async function bestCameraFrame(video, oval, track, current) {
   return best;
 }
 
-export function fromCloseUp(file) {
+export function fromCloseUp(file, mode = 'thumb') {
+  const thumb = mode === 'thumb';
   return readPhoto(file, (image) => {
     const w = image.naturalWidth, h = image.naturalHeight;
     // Start wide enough to retain a pad photographed sideways. If the finger
     // occupied only the centre of a landscape photo, also try an upright crop.
     const aspect = Math.max(0.78, Math.min(1.28, w / h));
-    let best = candidate(image, centeredCrop(w, h, aspect, 0.96));
+    let best = candidate(image, centeredCrop(w, h, aspect, 0.96), thumb);
     if (best.quality.ok) return best;
     if (aspect > 1) {
-      best = better(best, candidate(image, centeredCrop(w, h, 0.8, 0.95)));
+      best = better(best, candidate(image, centeredCrop(w, h, 0.8, 0.95), thumb));
       if (best.quality.ok) return best;
     }
-    return better(best, candidate(image, centeredCrop(w, h, aspect, 0.70)));
+    return better(best, candidate(image, centeredCrop(w, h, aspect, 0.70), thumb));
   });
 }
 
@@ -171,24 +217,38 @@ function impressionCanvas(impression, inverted) {
   return canvas;
 }
 
-async function encode(canvas) {
-  const blobOf = (type, quality) => new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Could not save the impression.')), type, quality);
+function blobOf(canvas, type, quality) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Could not save the thumb image.')), type, quality);
   });
-  const png = await blobOf('image/png');
-  if (png.size <= MAX_UPLOAD_BYTES) return png;
-  const jpeg = await blobOf('image/jpeg', 0.95);
-  if (jpeg.size > MAX_UPLOAD_BYTES) throw new Error('The impression exceeds the 3 MB attachment limit.');
+}
+
+async function encode(canvas, photo = false) {
+  if (!photo) {
+    const png = await blobOf(canvas, 'image/png');
+    if (png.size <= MAX_UPLOAD_BYTES) return png;
+  }
+  const jpeg = await blobOf(canvas, 'image/jpeg', 0.94);
+  if (jpeg.size > MAX_UPLOAD_BYTES) throw new Error('The thumb image exceeds the 3 MB attachment limit.');
   return jpeg;
 }
 
 export async function finishImpression(frame) {
-  if (!frame.quality.ok) return { quality: frame.quality };
-  const impression = enhanceRidges(pixels(frame.canvas), frame.quality);
-  const canvas = impressionCanvas(impression, false);
-  const quality = checkCanvas(canvas);
-  if (!quality.ok) return { quality };
-  return { quality, impression, blob: await encode(canvas) };
+  const original = frame.thumb ? await encode(frame.canvas, true) : null;
+  let quality = frame.quality;
+  if (!quality.ok) return { quality, original, canKeepPhoto: frame.canKeepPhoto };
+  try {
+    const impression = enhanceRidges(pixels(frame.canvas), quality, frame.pad);
+    const canvas = impressionCanvas(impression, false);
+    if (quality.reason === 'ready' && !checkCanvas(canvas).ok) {
+      if (!frame.thumb) return { quality: { ok: false, reason: 'detail' } };
+      quality = { ...quality, reason: 'limited' };
+    }
+    return { quality, original, impression, blob: await encode(canvas) };
+  } catch (error) {
+    if (!original) throw error;
+    return { quality: { ok: false, reason: 'detail' }, original, canKeepPhoto: true };
+  }
 }
 
 export function changePolarity(impression, inverted) {

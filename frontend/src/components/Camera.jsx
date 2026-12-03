@@ -17,6 +17,8 @@ const hints = {
   align: ['Centre the finger pad inside the oval and hold still.', 'انگوٹھے کا نرم حصہ دائرے کے بیچ میں رکھیں۔'],
   ink: ['Centre the full ink print inside the oval.', 'کاغذ کا پورا نشان دائرے کے بیچ میں رکھیں۔'],
   ready: ['Ridge lines are visible. Hold still and take the photo.', 'لکیریں نظر آ رہی ہیں۔ ہاتھ ساکن رکھ کر تصویر لیں۔'],
+  limited: ['Some ridge lines are visible. Tap to capture and review.', 'کچھ لکیریں نظر آ رہی ہیں۔ تصویر لے کر نشان دیکھیں۔'],
+  thumbReview: ['Hold still and tap to capture. You can inspect the photo after capture.', 'ہاتھ ساکن رکھ کر تصویر لیں۔ پھر تصویر میں نشان دیکھیں۔'],
   detail: ['The fine lines are not visible. Use side lighting. If blurry, move back a little and let the camera focus.', 'باریک لکیریں نظر نہیں آ رہیں۔ روشنی ایک طرف سے ڈالیں اور دھندلا ہو تو ذرا پیچھے ہٹ کر فوکس ہونے دیں۔'],
   partial: ['Only a small patch has visible lines. Centre the pad, keep it flat and hold still.', 'صرف تھوڑے سے حصے پر لکیریں ہیں۔ نشان والا حصہ سیدھا اور درمیان میں رکھیں۔'],
   resolution: ['This frame has too few pixels. Take a close-up with the phone camera below.', 'اس تصویر کی ریزولوشن کم ہے۔ نیچے والا بٹن دبا کر موبائل کیمرے سے قریب کی تصویر لیں۔'],
@@ -68,7 +70,7 @@ export function Camera({ kind, onCapture, onClose }) {
   const nativeInput = useRef(null);
   const stream = useRef(null);
   const capturing = useRef(false);
-  const processedImage = useRef(null);
+  const review = useRef(null);
   const mounted = useRef(false);
   const operation = useRef(0);
   const previewUrl = useRef('');
@@ -82,6 +84,7 @@ export function Camera({ kind, onCapture, onClose }) {
   const [torchAvailable, setTorchAvailable] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [inverted, setInverted] = useState(false);
+  const [showOriginal, setShowOriginal] = useState(false);
   const [printMode, setPrintMode] = useState('thumb');
   const [liveHint, setLiveHint] = useState('align');
   const [retryReason, setRetryReason] = useState('');
@@ -215,7 +218,7 @@ export function Camera({ kind, onCapture, onClose }) {
     function check() {
       if (capturing.current || document.hidden || !video.current) return;
       try {
-        const result = checkLiveFrame(video.current, oval.current);
+        const result = checkLiveFrame(video.current, oval.current, printMode);
         if (result) {
           setLiveHint(result.reason);
           if (result.ok) setRetryReason('');
@@ -224,7 +227,7 @@ export function Camera({ kind, onCapture, onClose }) {
         // A camera track can temporarily mute when a phone switches lenses.
       }
     }
-    const timer = window.setInterval(check, 700);
+    const timer = window.setInterval(check, 1200);
     return () => window.clearInterval(timer);
   }, [isThumb, live, ready, processing, blob, printMode]);
 
@@ -255,21 +258,22 @@ export function Camera({ kind, onCapture, onClose }) {
     setRetryReason('');
     setLightingHint('');
     try {
-      const frame = file ? await fromCloseUp(file) : await bestCameraFrame(
-        video.current, oval.current, stream.current?.getVideoTracks()[0], current,
+      const frame = file ? await fromCloseUp(file, printMode) : await bestCameraFrame(
+        video.current, oval.current, stream.current?.getVideoTracks()[0], current, printMode,
       );
       if (!current() || !frame) return;
       const result = await finishImpression(frame);
       if (!current()) return;
-      if (!result.quality.ok) {
+      if (!result.blob && !result.original) {
         setRetryReason(result.quality.reason);
         return;
       }
-      processedImage.current = result.impression;
+      review.current = result;
       setInverted(false);
+      setShowOriginal(!result.blob);
       stopLive();
-      showBlob(result.blob);
-      setStatus('Review the fingerprint lines.');
+      showBlob(result.blob || result.original);
+      setStatus('Review the captured thumb image.');
     } catch (e) {
       if (current()) setError(e.message || 'Could not process this fingerprint photo.');
     } finally {
@@ -315,13 +319,14 @@ export function Camera({ kind, onCapture, onClose }) {
   }
 
   async function swapPolarity() {
-    if (capturing.current || !processedImage.current) return;
+    if (capturing.current || !review.current?.impression || showOriginal) return;
     const id = ++operation.current;
     capturing.current = true;
     setProcessing(true);
     try {
-      const next = await changePolarity(processedImage.current, !inverted);
+      const next = await changePolarity(review.current.impression, !inverted);
       if (!mounted.current || id !== operation.current) return;
+      review.current.blob = next;
       showBlob(next);
       setInverted(!inverted);
     } catch (e) {
@@ -332,6 +337,12 @@ export function Camera({ kind, onCapture, onClose }) {
         setProcessing(false);
       }
     }
+  }
+
+  function switchPhoto() {
+    if (capturing.current || !review.current?.original || !review.current.blob) return;
+    showBlob(showOriginal ? review.current.blob : review.current.original);
+    setShowOriginal(!showOriginal);
   }
 
   async function toggleLight() {
@@ -361,7 +372,8 @@ export function Camera({ kind, onCapture, onClose }) {
   function retake() {
     if (capturing.current) return;
     operation.current++;
-    processedImage.current = null;
+    review.current = null;
+    setShowOriginal(false);
     showBlob(null);
     setError('');
     setRetryReason('');
@@ -374,16 +386,29 @@ export function Camera({ kind, onCapture, onClose }) {
   }
 
   function acceptCapture() {
-    if (capturing.current || !blob || (isThumb && !processedImage.current)) return;
+    if (capturing.current || !blob) return;
+    if (isThumb && !(review.current?.impression || (showOriginal && review.current?.canKeepPhoto))) return;
     const suffix = blob.type === 'image/png' ? 'png' : 'jpg';
-    const fileName = kind + '-' + Date.now() + '.' + suffix;
+    const fileName = (isThumb && showOriginal ? 'thumb-photo' : kind) + '-' + Date.now() + '.' + suffix;
     const source = isThumb && printMode === 'ink' ? 'ink' : 'camera';
     onCapture(new File([blob], fileName, { type: blob.type }), source);
     onClose();
   }
 
   if (isThumb) {
-    const message = hints[retryReason || liveHint];
+    const key = retryReason || liveHint;
+    const message = hints[printMode === 'thumb' && key === 'detail' ? 'thumbReview' : key];
+    const limited = review.current?.quality.reason === 'limited';
+    const hasPrint = Boolean(review.current?.impression);
+    const canAttach = hasPrint || Boolean(showOriginal && review.current?.canKeepPhoto);
+    let note = ['Check the ridge lines before using this print.', 'نشان استعمال کرنے سے پہلے باریک لکیریں دیکھ لیں۔'];
+    if (showOriginal) {
+      note = canAttach
+        ? ['Original thumb photo. Review it before attaching.', 'یہ انگوٹھے کی اصل تصویر ہے۔ لگانے سے پہلے اسے دیکھ لیں۔']
+        : ['Photo captured. The ridge detail is too faint. Try another photo.', 'تصویر لے لی گئی ہے۔ لکیریں بہت مدھم ہیں۔ دوبارہ تصویر لیں۔'];
+    } else if (limited) {
+      note = ['Ridge lines are visible in parts of the pad. Compare with the original before using.', 'انگوٹھے کے کچھ حصوں میں لکیریں نظر آ رہی ہیں۔ استعمال کرنے سے پہلے اصل تصویر سے ملا لیں۔'];
+    }
     return (
       <Modal
         title="Thumb impression"
@@ -433,6 +458,7 @@ export function Camera({ kind, onCapture, onClose }) {
           .thumb-result-frame img { display:block; width:auto; height:auto; max-width:100%; max-height:100%; object-fit:contain; }
           .thumb-result-note { display:flex; align-items:center; gap:13px; padding:15px 14px; border-radius:15px; font-size:15px; line-height:1.45; }
           .thumb-result-note.good { background:#00170e; color:#f1fff8; }
+          .thumb-result-note.review { background:#261f10; color:#ffeab7; }
           .thumb-result-note.poor { background:#210805; color:#fff1ef; }
           .thumb-result-note svg { flex:0 0 auto; width:28px; height:28px; }
           .thumb-result-note.good svg { color:#71e0a5; }
@@ -444,7 +470,6 @@ export function Camera({ kind, onCapture, onClose }) {
           .thumb-result-actions .btn span { display:block; font-family:'Noto Nastaliq Urdu','Noto Naskh Arabic',serif; font-size:15px; line-height:1.5; }
           .thumb-camera-modal .thumb-result-actions .btn.secondary { border:1px solid #aaa; background:#050505; color:#fff; }
           .thumb-camera-modal .thumb-result-actions .btn.primary { border:1px solid #e7bd38; background:#dfb12b; color:#17130a; }
-          .thumb-result-actions .swap-action { grid-column:1 / -1; min-height:68px; }
           .thumb-camera-error { margin:0 0 2px; }
           .thumb-camera-error .notice { background:#24100d; border-color:#6c322a; color:#ffe4df; }
           .thumb-camera-modal .btn:focus-visible, .thumb-camera-modal button:focus-visible { outline:3px solid #fff; outline-offset:3px; }
@@ -556,36 +581,41 @@ export function Camera({ kind, onCapture, onClose }) {
             {blob ? (
               <>
                 <div className="thumb-result-frame">
-                  <img src={url} alt="Processed fingerprint impression" />
+                  <img src={url} alt={showOriginal ? 'Original thumb photo' : 'Processed fingerprint impression'} />
                 </div>
-                <div className="thumb-result-note good" role="status">
-                  <Check size={27} />
+                <div className={'thumb-result-note ' + (showOriginal || limited ? 'review' : 'good')} role="status">
+                  {showOriginal || limited ? <CameraIcon size={25} /> : <Check size={27} />}
                   <div>
-                    <strong>Check the ridge lines before using this print.</strong>
-                    <span className="urdu" lang="ur" dir="rtl">نشان استعمال کرنے سے پہلے باریک لکیریں دیکھ لیں۔</span>
+                    <strong>{note[0]}</strong>
+                    <span className="urdu" lang="ur" dir="rtl">{note[1]}</span>
                   </div>
                 </div>
                 <div className="thumb-result-actions">
-                  <button
-                    className="btn secondary swap-action"
-                    type="button"
-                    disabled={processing}
-                    onClick={swapPolarity}
-                  >
-                    <Sun size={20} />
-                    <strong>Swap black and white</strong>
-                    <span lang="ur" dir="rtl">سیاہ اور سفید بدلیں</span>
-                  </button>
+                  {hasPrint && review.current.original && (
+                    <button className="btn secondary" type="button" disabled={processing} onClick={switchPhoto}>
+                      <strong>{showOriginal ? 'View enhanced print' : 'View original photo'}</strong>
+                      <span lang="ur" dir="rtl">{showOriginal ? 'واضح کیا ہوا نشان دیکھیں' : 'اصل تصویر دیکھیں'}</span>
+                    </button>
+                  )}
+                  {!showOriginal && hasPrint && (
+                    <button className="btn secondary" type="button" disabled={processing} onClick={swapPolarity}>
+                      <Sun size={18} />
+                      <strong>Swap black and white</strong>
+                      <span lang="ur" dir="rtl">سیاہ اور سفید بدلیں</span>
+                    </button>
+                  )}
                   <button className="btn secondary" type="button" disabled={processing} onClick={retake}>
                     <RotateCcw size={19} />
                     <strong>Try again</strong>
                     <span lang="ur" dir="rtl">دوبارہ کوشش کریں</span>
                   </button>
-                  <button className="btn primary" type="button" disabled={processing} onClick={acceptCapture}>
-                    <Check size={20} />
-                    <strong>Use this print</strong>
-                    <span lang="ur" dir="rtl">یہ نشان استعمال کریں</span>
-                  </button>
+                  {canAttach && (
+                    <button className="btn primary" type="button" disabled={processing} onClick={acceptCapture}>
+                      <Check size={20} />
+                      <strong>{showOriginal ? 'Use thumb photo' : limited ? 'Use visible print' : 'Use this print'}</strong>
+                      <span lang="ur" dir="rtl">{showOriginal ? 'انگوٹھے کی تصویر لگائیں' : 'یہ نشان استعمال کریں'}</span>
+                    </button>
+                  )}
                 </div>
               </>
             ) : (
