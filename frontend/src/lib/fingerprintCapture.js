@@ -1,4 +1,4 @@
-import { assessRidges, enhanceRidges, findThumbPad, paintImpression } from './fingerprint.js';
+import { assessRidges, enhanceRidges, enhanceThumbPhoto, findThumbPad, paintImpression } from './fingerprint.js';
 
 const MAX_SIDE = 1200;
 const MAX_UPLOAD_BYTES = 3 * 1024 * 1024;
@@ -238,7 +238,8 @@ export async function finishImpression(frame) {
   let quality = frame.quality;
   if (!quality.ok) return { quality, original, canKeepPhoto: frame.canKeepPhoto };
   try {
-    const impression = enhanceRidges(pixels(frame.canvas), quality, frame.pad);
+    const image = pixels(frame.canvas);
+    const impression = frame.thumb ? enhanceThumbPhoto(image, quality, frame.pad) : enhanceRidges(image, quality);
     const canvas = impressionCanvas(impression, false);
     if (quality.reason === 'ready' && !checkCanvas(canvas).ok) {
       if (!frame.thumb) return { quality: { ok: false, reason: 'detail' } };

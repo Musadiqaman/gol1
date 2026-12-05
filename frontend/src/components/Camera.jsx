@@ -407,7 +407,7 @@ export function Camera({ kind, onCapture, onClose }) {
         ? ['Original thumb photo. Review it before attaching.', 'یہ انگوٹھے کی اصل تصویر ہے۔ لگانے سے پہلے اسے دیکھ لیں۔']
         : ['Photo captured. The ridge detail is too faint. Try another photo.', 'تصویر لے لی گئی ہے۔ لکیریں بہت مدھم ہیں۔ دوبارہ تصویر لیں۔'];
     } else if (limited) {
-      note = ['Ridge lines are visible in parts of the pad. Compare with the original before using.', 'انگوٹھے کے کچھ حصوں میں لکیریں نظر آ رہی ہیں۔ استعمال کرنے سے پہلے اصل تصویر سے ملا لیں۔'];
+      note = ['Partial print. Only some lines are clear in this photo.', 'نشان ادھورا ہے۔ اس تصویر میں کچھ لکیریں ہی صاف ہیں۔'];
     }
     return (
       <Modal
@@ -454,8 +454,8 @@ export function Camera({ kind, onCapture, onClose }) {
           .thumb-capture-button small { display:block; font-family:'Noto Nastaliq Urdu','Noto Naskh Arabic',serif; font-size:16px; font-weight:600; line-height:1.35; }
           .thumb-capture-button:disabled { opacity:.55; cursor:not-allowed; }
           .thumb-lighting-hint { margin-top:-7px; color:#e7c45d; text-align:center; font-size:12px; line-height:1.4; }
-          .thumb-result-frame { display:grid; place-items:center; width:100%; height:clamp(320px, 52dvh, 820px); min-height:320px; padding:10px; overflow:hidden; border-radius:22px; background:#fff; }
-          .thumb-result-frame img { display:block; width:auto; height:auto; max-width:100%; max-height:100%; object-fit:contain; }
+          .thumb-result-frame { display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr); width:100%; height:clamp(320px, 52dvh, 820px); min-height:320px; padding:10px; overflow:hidden; border-radius:22px; background:#fff; }
+          .thumb-result-frame img { display:block; width:100%; height:100%; min-width:0; min-height:0; object-fit:contain; }
           .thumb-result-note { display:flex; align-items:center; gap:13px; padding:15px 14px; border-radius:15px; font-size:15px; line-height:1.45; }
           .thumb-result-note.good { background:#00170e; color:#f1fff8; }
           .thumb-result-note.review { background:#261f10; color:#ffeab7; }
@@ -591,6 +591,18 @@ export function Camera({ kind, onCapture, onClose }) {
                   </div>
                 </div>
                 <div className="thumb-result-actions">
+                  <button className="btn secondary" type="button" disabled={processing} onClick={retake}>
+                    <RotateCcw size={19} />
+                    <strong>Try again</strong>
+                    <span lang="ur" dir="rtl">دوبارہ کوشش کریں</span>
+                  </button>
+                  {canAttach && (
+                    <button className="btn primary" type="button" disabled={processing} onClick={acceptCapture}>
+                      <Check size={20} />
+                      <strong>{showOriginal ? 'Use thumb photo' : limited ? 'Use partial print' : 'Use this print'}</strong>
+                      <span lang="ur" dir="rtl">{showOriginal ? 'انگوٹھے کی تصویر لگائیں' : limited ? 'ادھورا نشان لگائیں' : 'یہ نشان استعمال کریں'}</span>
+                    </button>
+                  )}
                   {hasPrint && review.current.original && (
                     <button className="btn secondary" type="button" disabled={processing} onClick={switchPhoto}>
                       <strong>{showOriginal ? 'View enhanced print' : 'View original photo'}</strong>
@@ -602,18 +614,6 @@ export function Camera({ kind, onCapture, onClose }) {
                       <Sun size={18} />
                       <strong>Swap black and white</strong>
                       <span lang="ur" dir="rtl">سیاہ اور سفید بدلیں</span>
-                    </button>
-                  )}
-                  <button className="btn secondary" type="button" disabled={processing} onClick={retake}>
-                    <RotateCcw size={19} />
-                    <strong>Try again</strong>
-                    <span lang="ur" dir="rtl">دوبارہ کوشش کریں</span>
-                  </button>
-                  {canAttach && (
-                    <button className="btn primary" type="button" disabled={processing} onClick={acceptCapture}>
-                      <Check size={20} />
-                      <strong>{showOriginal ? 'Use thumb photo' : limited ? 'Use visible print' : 'Use this print'}</strong>
-                      <span lang="ur" dir="rtl">{showOriginal ? 'انگوٹھے کی تصویر لگائیں' : 'یہ نشان استعمال کریں'}</span>
                     </button>
                   )}
                 </div>

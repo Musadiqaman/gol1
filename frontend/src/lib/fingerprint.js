@@ -63,6 +63,61 @@ function sample(grid, width, height, x, y) {
     + dy * ((1 - dx) * grid[bottom * width + left] + dx * grid[bottom * width + right]);
 }
 
+// Touching skin can have the same colour as the thumb. Follow the outline
+// outwards from the centre instead of keeping every connected skin pixel.
+function followPad(mask, width, height, seed) {
+  const cx = seed % width, cy = Math.floor(seed / width);
+  function span(x, y, dx, dy) {
+    let length = 1;
+    for (const sign of [-1, 1]) {
+      let px = x + sign * dx, py = y + sign * dy;
+      while (px >= 0 && py >= 0 && px < width && py < height && mask[py * width + px]) {
+        length++;
+        px += sign * dx;
+        py += sign * dy;
+      }
+    }
+    return length;
+  }
+  const across = span(cx, cy, 1, 0), down = span(cx, cy, 0, 1);
+  const vertical = down >= across;
+  const crossSize = vertical ? width : height, length = vertical ? height : width;
+  const start = vertical ? cy : cx, centre = vertical ? cx : cy;
+  const offset = (axis, cross) => vertical ? axis * width + cross : cross * width + axis;
+  const diameter = vertical ? across : down;
+  const gap = Math.max(1, Math.round(diameter * 0.08));
+  const maxStep = Math.max(2, Math.round(diameter * 0.10));
+  const result = new Uint8Array(mask.length);
+
+  function edge(axis, anchor, direction) {
+    let last = anchor;
+    for (let p = anchor + direction; p >= 0 && p < crossSize; p += direction) {
+      if (mask[offset(axis, p)]) last = p;
+      else if (Math.abs(p - last) > gap) break;
+    }
+    return last;
+  }
+  for (const dir of [-1, 1]) {
+    let lo = edge(start, centre, -1), hi = edge(start, centre, 1);
+    for (let axis = start; axis >= 0 && axis < length; axis += dir) {
+      const middle = Math.round((lo + hi) / 2);
+      let anchor = middle;
+      for (let d = 1; !mask[offset(axis, anchor)] && d <= hi - lo + 1; d++) {
+        if (middle - d >= lo && mask[offset(axis, middle - d)]) anchor = middle - d;
+        else if (middle + d <= hi && mask[offset(axis, middle + d)]) anchor = middle + d;
+      }
+      if (!mask[offset(axis, anchor)]) break;
+      const nextLo = edge(axis, anchor, -1), nextHi = edge(axis, anchor, 1);
+      // A gradual change follows a tilted thumb. A sudden outward jump is
+      // where another finger or a similarly coloured background meets it.
+      lo = nextLo < lo - maxStep ? lo : nextLo;
+      hi = nextHi > hi + maxStep ? hi : nextHi;
+      for (let p = lo; p <= hi; p++) result[offset(axis, p)] = 1;
+    }
+  }
+  return { mask: result, vertical };
+}
+
 // Use the colour at the centre of the guide to find a foreground pad when it
 // is distinguishable from its surroundings. A missing colour cue is fine.
 export function findThumbPad({ width, height, data }) {
@@ -96,38 +151,36 @@ export function findThumbPad({ width, height, data }) {
     }
   }
   if (seed < 0 || nearest > 0.04) return null;
-  const mask = new Uint8Array(matches.length);
+  const connected = new Uint8Array(matches.length);
   const queue = new Int32Array(matches.length);
-  let count = 1, left = width, right = 0, top = height, bottom = 0;
+  let count = 1;
   queue[0] = seed;
-  mask[seed] = 1;
+  connected[seed] = 1;
   const visit = (p) => {
-    if (matches[p] && !mask[p]) { mask[p] = 1; queue[count++] = p; }
+    if (matches[p] && !connected[p]) { connected[p] = 1; queue[count++] = p; }
   };
   for (let head = 0; head < count; head++) {
     const p = queue[head], x = p % width, y = Math.floor(p / width);
-    left = Math.min(left, x); right = Math.max(right, x);
-    top = Math.min(top, y); bottom = Math.max(bottom, y);
     if (x > 0) visit(p - 1);
     if (x + 1 < width) visit(p + 1);
     if (y > 0) visit(p - width);
     if (y + 1 < height) visit(p + width);
   }
-  if (count / mask.length < 0.09 || count / mask.length > 0.90) return null;
+  if (count / connected.length < 0.09 || count / connected.length > 0.90) return null;
+  const { mask, vertical } = followPad(connected, width, height, seed);
+  let left = width, right = -1, top = height, bottom = -1, kept = 0;
+  for (let p = 0; p < mask.length; p++) {
+    if (!mask[p]) continue;
+    const x = p % width, y = Math.floor(p / width);
+    left = Math.min(left, x); right = Math.max(right, x);
+    top = Math.min(top, y); bottom = Math.max(bottom, y);
+    kept++;
+  }
+  if (kept < 0.09 * mask.length) return null;
   if (right - left < width * 0.18 || bottom - top < height * 0.18) return null;
   // When the finger continues below the guide, keep the fingertip and pad.
   const padWidth = right - left + 1;
-  if (bottom >= height - 2 && top > 0) bottom = Math.min(bottom, top + Math.ceil(1.7 * padWidth));
-  // Fill small highlights inside each row. All colour classification is
-  // confined to the preview and is independent of the ridge measurement.
-  for (let y = top; y <= bottom; y++) {
-    let last = -1;
-    for (let x = left; x <= right; x++) {
-      if (!mask[y * width + x]) continue;
-      if (last >= 0 && x - last <= 0.14 * padWidth) mask.fill(1, y * width + last, y * width + x);
-      last = x;
-    }
-  }
+  if (vertical && bottom >= height - 2 && top > 0) bottom = Math.min(bottom, top + Math.ceil(1.7 * padWidth));
   const margin = Math.max(1, Math.round(padWidth * 0.025));
   const x = Math.max(0, left - margin), y = Math.max(0, top - margin);
   const w = Math.min(width, right + 1 + margin) - x;
@@ -392,21 +445,152 @@ export function assessRidges(image, { local = false } = {}) {
     period: periods[Math.floor(periods.length / 2)] };
 }
 
-export function enhanceRidges(image, assessment, pad = null) {
+function cameraMatte(image, pad) {
+  const { width, height, data } = image;
+  const matte = new Float32Array(width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x, u = (x + 0.5) / width, v = (y + 0.5) / height;
+      if (!pad) {
+        const radius = Math.hypot((u - 0.5) / 0.50, (v - 0.5) / 0.50);
+        matte[i] = clamp((1 - radius) / 0.08, 0, 1);
+        continue;
+      }
+      const mx = (pad.x + u * pad.width) * pad.maskWidth - 0.5;
+      const my = (pad.y + v * pad.height) * pad.maskHeight - 0.5;
+      const alpha = sample(pad.mask, pad.maskWidth, pad.maskHeight, mx, my);
+      if (!alpha) continue;
+      const k = 4 * i, sum = data[k] + data[k + 1] + data[k + 2];
+      const lit = clamp((sum - 0.88 * pad.minIntensity) / (0.22 * pad.minIntensity), 0, 1);
+      const tint = Math.max(Math.abs(data[k] / (sum || 1) - pad.red) / 0.085,
+        Math.abs(data[k + 1] / (sum || 1) - pad.green) / 0.065);
+      matte[i] = alpha * lit * clamp((1.20 + 0.35 * alpha - tint) / 0.35, 0, 1);
+    }
+  }
+  return matte;
+}
+
+// Doubled angles let the local ridge direction blend across cells, including
+// the point where +90 and -90 degrees describe the same ridge.
+function photoFlow(gray, matte, width, height, period) {
+  const step = Math.max(3, Math.round(0.64 * period));
+  const radius = Math.max(3, Math.round(0.85 * period));
+  const columns = Math.ceil((width - 1) / step) + 1, rows = Math.ceil((height - 1) / step) + 1;
+  const horizontal = new Float32Array(columns * rows), diagonal = new Float32Array(horizontal.length);
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < columns; col++) {
+      const y = Math.min(height - 1, row * step), x = Math.min(width - 1, col * step);
+      let xx = 0, yy = 0, xy = 0, mass = 0;
+      for (let py = Math.max(1, y - radius); py <= Math.min(height - 2, y + radius); py += 2) {
+        for (let px = Math.max(1, x - radius); px <= Math.min(width - 2, x + radius); px += 2) {
+          const i = py * width + px;
+          const weight = Math.min(matte[i - 1], matte[i + 1], matte[i - width], matte[i + width]);
+          const gx = (gray[i + 1] - gray[i - 1]) * 0.5, gy = (gray[i + width] - gray[i - width]) * 0.5;
+          xx += weight * gx * gx;
+          yy += weight * gy * gy;
+          xy += weight * gx * gy;
+          mass += weight;
+        }
+      }
+      const energy = xx + yy + 0.4 * mass || 1;
+      horizontal[row * columns + col] = (xx - yy) / energy;
+      diagonal[row * columns + col] = 2 * xy / energy;
+    }
+  }
+  return { horizontal, diagonal, columns, rows, step };
+}
+
+// The camera records uneven illumination on curved skin. Remove its local
+// average and scale the remaining, photographed detail continuously. Detection
+// tiles decide the review grade only; their shapes must never appear in a print.
+export function enhanceThumbPhoto(image, assessment, pad = null) {
+  if (!assessment.ok) throw new Error('A detailed fingerprint photograph is required.');
+  const { width, height } = image, stride = width + 1;
+  const scale = 0.5 * (width / assessment.width + height / assessment.height);
+  const period = clamp(assessment.period * scale, 3, 70);
+  const gray = smoothLuminance(image);
+  const matte = cameraMatte(image, pad);
+  const flow = photoFlow(gray, matte, width, height, period);
+  const mass = summedArea(matte, width, height);
+  const weighted = new Float32Array(gray.length);
+  const coherence = new Float32Array(gray.length);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      if (!matte[i]) continue;
+      const gx = x / flow.step, gy = y / flow.step;
+      const a = sample(flow.horizontal, flow.columns, flow.rows, gx, gy);
+      const b = sample(flow.diagonal, flow.columns, flow.rows, gx, gy);
+      const strength = Math.hypot(a, b);
+      coherence[i] = strength;
+      if (strength > 0.02) {
+        const angle = 0.5 * Math.atan2(b, a);
+        const dx = -0.30 * period * Math.sin(angle), dy = 0.30 * period * Math.cos(angle);
+        const w1 = sample(matte, width, height, x + dx, y + dy);
+        const w2 = sample(matte, width, height, x - dx, y - dy);
+        const along = w1 * (sample(gray, width, height, x + dx, y + dy) - gray[i])
+          + w2 * (sample(gray, width, height, x - dx, y - dy) - gray[i]);
+        weighted[i] = matte[i] * (gray[i] + 0.30 * strength * along);
+      } else weighted[i] = matte[i] * gray[i];
+    }
+  }
+  const light = summedArea(weighted, width, height);
+  const detail = new Float32Array(gray.length);
+  const lightRadius = Math.max(3, Math.round(1.12 * period));
+  for (let y = 0; y < height; y++) {
+    const top = Math.max(0, y - lightRadius), bottom = Math.min(height, y + lightRadius + 1);
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      if (!matte[i]) continue;
+      const left = Math.max(0, x - lightRadius), right = Math.min(width, x + lightRadius + 1);
+      const area = rectangleSum(mass, stride, left, top, right, bottom);
+      detail[i] = weighted[i] / matte[i] - rectangleSum(light, stride, left, top, right, bottom) / area;
+      weighted[i] = matte[i] * detail[i] ** 2;
+    }
+  }
+  const power = summedArea(weighted, width, height);
+  const powerRadius = Math.ceil(2.15 * period);
+  const tone = new Uint8ClampedArray(gray.length), opacity = new Uint8ClampedArray(gray.length);
+  const noiseFloor = 2.25;
+  const cropLeft = pad?.x > 0, cropRight = pad && pad.x + pad.width < 1 - 1e-6;
+  const cropTop = pad?.y > 0, cropBottom = pad && pad.y + pad.height < 1 - 1e-6;
+  for (let y = 0; y < height; y++) {
+    const top = Math.max(0, y - powerRadius), bottom = Math.min(height, y + powerRadius + 1);
+    const areaHeight = (cropBottom ? y + powerRadius + 1 : bottom) - (cropTop ? y - powerRadius : top);
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      if (!matte[i]) continue;
+      const left = Math.max(0, x - powerRadius), right = Math.min(width, x + powerRadius + 1);
+      const area = rectangleSum(mass, stride, left, top, right, bottom);
+      const energy = Math.max(0, rectangleSum(power, stride, left, top, right, bottom) / area);
+      // Where framing removed background, the missing neighbours are still
+      // background. Fade the curved silhouette before its shadow becomes ink.
+      const areaWidth = (cropRight ? x + powerRadius + 1 : right) - (cropLeft ? x - powerRadius : left);
+      const coverage = area / (areaWidth * areaHeight);
+      const edge = clamp((coverage - 0.82) / 0.17, 0, 1);
+      const signal = energy / (energy + noiseFloor * noiseFloor);
+      tone[i] = 127.5 * (1 + Math.tanh((detail[i] / (0.70 * Math.sqrt(energy) + noiseFloor) + 0.12) / 0.63));
+      opacity[i] = 255 * matte[i] * edge * signal * (0.40 + 0.60 * coherence[i]);
+    }
+  }
+  return { width, height, tone, opacity };
+}
+
+// A photographed ink impression already has a high-contrast paper background.
+export function enhanceRidges(image, assessment) {
   if (!assessment.ok) throw new Error('A detailed fingerprint photograph is required.');
   const { width, height } = image;
   const { bounds, columns, rows, support, step } = assessment;
   const limited = assessment.reason === 'limited';
-  const showPad = limited && pad;
   const scaleX = width / assessment.width, scaleY = height / assessment.height;
   const radius = Math.max(4, Math.round(assessment.period * (scaleX + scaleY) / 2));
   const gray = smoothLuminance(image, limited);
   const sum = summedArea(gray, width, height);
   const squares = summedArea(gray, width, height, true);
-  const left = showPad ? 0 : Math.max(0, Math.floor((bounds.left - 1) * step * scaleX));
-  const top = showPad ? 0 : Math.max(0, Math.floor((bounds.top - 1) * step * scaleY));
-  const right = showPad ? width : Math.min(width, Math.ceil((bounds.right + 2) * step * scaleX));
-  const bottom = showPad ? height : Math.min(height, Math.ceil((bounds.bottom + 2) * step * scaleY));
+  const left = Math.max(0, Math.floor((bounds.left - 1) * step * scaleX));
+  const top = Math.max(0, Math.floor((bounds.top - 1) * step * scaleY));
+  const right = Math.min(width, Math.ceil((bounds.right + 2) * step * scaleX));
+  const bottom = Math.min(height, Math.ceil((bounds.bottom + 2) * step * scaleY));
   const outWidth = right - left, outHeight = bottom - top;
   const tone = new Uint8ClampedArray(outWidth * outHeight);
   const opacity = new Uint8ClampedArray(tone.length);
@@ -415,7 +599,7 @@ export function enhanceRidges(image, assessment, pad = null) {
     for (let x = left; x < right; x++) {
       const gx = (x + 0.5) / (scaleX * step) - 0.5, gy = (y + 0.5) / (scaleY * step) - 0.5;
       const weight = sample(support, columns, rows, gx, gy);
-      if (weight === 0 && !showPad) continue;
+      if (weight === 0) continue;
       const x0 = Math.max(0, x - radius), x1 = Math.min(width, x + radius + 1);
       const area = (y1 - y0) * (x1 - x0);
       const mean = rectangleSum(sum, width + 1, x0, y0, x1, y1) / area;
@@ -426,26 +610,8 @@ export function enhanceRidges(image, assessment, pad = null) {
       const difference = sourceValue - mean;
       const detailTone = clamp(137 + difference * 121 / Math.max(limited ? 1.8 : 2.4, deviation), 0, 255);
       const contrast = clamp((deviation - 0.9) / 2.6, 0, 1);
-      if (showPad) {
-        // Keep the actual photographed pad around separated patches of ridges.
-        // Only areas with measured ridge detail receive the stronger enhancement.
-        const base = clamp(184 + (sourceValue - 136) * 0.30 + 2.5 * difference, 130, 232);
-        const blend = weight * contrast;
-        tone[dest] = base * (1 - blend) + detailTone * blend;
-        const mx = (pad.x + (x + 0.5) / width * pad.width) * pad.maskWidth - 0.5;
-        const my = (pad.y + (y + 0.5) / height * pad.height) * pad.maskHeight - 0.5;
-        const alpha = sample(pad.mask, pad.maskWidth, pad.maskHeight, mx, my);
-        const sourceIndex = 4 * (y * width + x), rgba = image.data;
-        const total = rgba[sourceIndex] + rgba[sourceIndex + 1] + rgba[sourceIndex + 2];
-        const lit = clamp((total - 0.88 * pad.minIntensity) / (0.20 * pad.minIntensity), 0, 1);
-        const tint = Math.max(Math.abs(rgba[sourceIndex] / (total || 1) - pad.red) / 0.085,
-          Math.abs(rgba[sourceIndex + 1] / (total || 1) - pad.green) / 0.065);
-        const edge = alpha > 0.94 ? 1 : clamp((1.18 - tint) / 0.36, 0, 1);
-        opacity[dest] = 255 * alpha * lit * edge;
-      } else {
-        tone[dest] = detailTone;
-        opacity[dest] = 255 * weight * contrast;
-      }
+      tone[dest] = detailTone;
+      opacity[dest] = 255 * weight * contrast;
     }
   }
   return { width: outWidth, height: outHeight, tone, opacity };
