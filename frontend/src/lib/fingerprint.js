@@ -136,14 +136,38 @@ export function findThumbPad({ width, height, data }) {
   if (!red.length) return null;
   const median = (values) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
   const r = median(red), g = median(green), b = 1 - r - g;
-  const minIntensity = Math.max(29, median(intensity) * 0.47);
-  if (r - g < 0.018 || r - b < 0.018) return null;
+  const centreLight = median(intensity);
+  const neutral = r - g < 0.018 || r - b < 0.018;
+  let minIntensity = Math.max(29, centreLight * 0.47), maxIntensity = Infinity;
+  if (neutral) {
+    // A flash can wash out the centre's colour. Use brightness when two
+    // opposite borders independently distinguish the foreground from cloth.
+    const sides = [[], [], [], []];
+    const lightAt = (x, y) => {
+      const i = index(x, y);
+      return data[i] + data[i + 1] + data[i + 2];
+    };
+    for (let x = 0; x < width; x++) {
+      sides[0].push(lightAt(x, 0)); sides[1].push(lightAt(x, height - 1));
+    }
+    for (let y = 0; y < height; y++) {
+      sides[2].push(lightAt(0, y)); sides[3].push(lightAt(width - 1, y));
+    }
+    const [top, bottom, left, right] = sides.map(median);
+    const dark = Math.min(Math.max(top, bottom), Math.max(left, right));
+    const bright = Math.max(Math.min(top, bottom), Math.min(left, right));
+    const separation = Math.max(75, 0.24 * centreLight);
+    if (centreLight - dark >= separation) minIntensity = (dark + centreLight) / 2;
+    else if (bright - centreLight >= separation) maxIntensity = (bright + centreLight) / 2;
+    else return null;
+  }
   const matches = new Uint8Array(width * height);
   let seed = -1, nearest = Infinity;
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const i = index(x, y), sum = data[i] + data[i + 1] + data[i + 2];
-      if (sum < minIntensity || Math.abs(data[i] / sum - r) > 0.085 || Math.abs(data[i + 1] / sum - g) > 0.065) continue;
+      if (sum < minIntensity || sum > maxIntensity) continue;
+      if (!neutral && (Math.abs(data[i] / sum - r) > 0.085 || Math.abs(data[i + 1] / sum - g) > 0.065)) continue;
       const pixel = y * width + x;
       matches[pixel] = 1;
       const dist = ((x / width - 0.5) ** 2 + (y / height - 0.5) ** 2);
@@ -166,7 +190,12 @@ export function findThumbPad({ width, height, data }) {
     if (y > 0) visit(p - width);
     if (y + 1 < height) visit(p + width);
   }
-  if (count / connected.length < 0.09 || count / connected.length > 0.90) return null;
+  // A macro often leaves only a sliver of background. A few isolated off-colour
+  // pixels inside a uniform frame still aren't evidence of an outline.
+  let outsideAtBorder = 0;
+  for (let x = 0; x < width; x++) outsideAtBorder += 2 - connected[x] - connected[(height - 1) * width + x];
+  for (let y = 1; y < height - 1; y++) outsideAtBorder += 2 - connected[y * width] - connected[y * width + width - 1];
+  if (count < 0.09 * connected.length || outsideAtBorder < 0.05 * (width + height)) return null;
   const { mask, vertical } = followPad(connected, width, height, seed);
   let left = width, right = -1, top = height, bottom = -1, kept = 0;
   for (let p = 0; p < mask.length; p++) {
@@ -185,8 +214,26 @@ export function findThumbPad({ width, height, data }) {
   const x = Math.max(0, left - margin), y = Math.max(0, top - margin);
   const w = Math.min(width, right + 1 + margin) - x;
   const h = Math.min(height, bottom + 1 + margin) - y;
+  // If both ends cut a broad cross-section of the pad, this is a close-up of
+  // the surface. Visible ridges can still be clear within that crop.
+  let upper = 0, lower = 0, leftEdge = 0, rightEdge = 0;
+  for (let c = 0; c < width; c++) {
+    upper += mask[c]; lower += mask[(height - 1) * width + c];
+  }
+  for (let row = 0; row < height; row++) {
+    leftEdge += mask[row * width]; rightEdge += mask[row * width + width - 1];
+  }
+  const closeUp = Math.min(upper, lower) >= 0.5 * padWidth
+    || Math.min(leftEdge, rightEdge) >= 0.5 * (bottom - top + 1);
   return { x: x / width, y: y / height, width: w / width, height: h / height,
-    mask, maskWidth: width, maskHeight: height, red: r, green: g, minIntensity };
+    mask, maskWidth: width, maskHeight: height, red: r, green: g, minIntensity, maxIntensity, neutral, closeUp,
+    washedOut: neutral && centreLight >= 704 };
+}
+
+function padWeight(pad, u, v) {
+  const x = (pad.x + u * pad.width) * pad.maskWidth - 0.5;
+  const y = (pad.y + v * pad.height) * pad.maskHeight - 0.5;
+  return sample(pad.mask, pad.maskWidth, pad.maskHeight, x, y);
 }
 
 function ridgeTile(detail, width, height, x, y, local = false) {
@@ -320,7 +367,7 @@ function hasLocalTexture(detail, width, height, x, y) {
 
 // Full impressions need broad coverage. On a camera photo we can also assess
 // shorter, closely spaced profiles to show real detail from separate lit areas.
-export function assessRidges(image, { local = false } = {}) {
+export function assessRidges(image, { local = false, pad = null } = {}) {
   const step = local ? 10 : STEP;
   const meanRadius = local ? 4 : 9;
   const { width, height } = image;
@@ -346,6 +393,9 @@ export function assessRidges(image, { local = false } = {}) {
   const columns = Math.ceil(width / step), rows = Math.ceil(height / step);
   const tiles = new Array(columns * rows);
   const centre = new Uint8Array(tiles.length);
+  const eligibleByQuarter = [0, 0, 0, 0], hitsByQuarter = [0, 0, 0, 0];
+  const quarter = (x, y) => (x >= width / 2 ? 1 : 0) + (y >= height / 2 ? 2 : 0);
+  const margin = local ? 15 : PROFILE_RADIUS;
   let eligible = 0, centralCount = 0;
   for (let row = 0; row < rows; row++) {
     for (let col = 0; col < columns; col++) {
@@ -353,8 +403,16 @@ export function assessRidges(image, { local = false } = {}) {
       const distance = ((x - width / 2) / (width * 0.48)) ** 2
         + ((y - height / 2) / (height * 0.48)) ** 2;
       if (distance > 1) continue;
+      // The complete ridge profile must be on the pad. A sharp cloth pattern
+      // or the outline of the finger must not count towards its quality.
+      if (pad && Math.min(
+        padWeight(pad, x / width, y / height),
+        padWeight(pad, (x - margin) / width, y / height), padWeight(pad, (x + margin) / width, y / height),
+        padWeight(pad, x / width, (y - margin) / height), padWeight(pad, x / width, (y + margin) / height),
+      ) < 0.80) continue;
       const i = row * columns + col;
       eligible++;
+      eligibleByQuarter[quarter(x, y)]++;
       if (distance < 0.36) {
         centre[i] = 1;
         centralCount++;
@@ -376,6 +434,7 @@ export function assessRidges(image, { local = false } = {}) {
     axisX += Math.cos(2 * tiles[i].angle);
     axisY += Math.sin(2 * tiles[i].angle);
     const x = i % columns, y = Math.floor(i / columns);
+    hitsByQuarter[quarter((x + 0.5) * step, (y + 0.5) * step)]++;
     bounds.left = Math.min(bounds.left, x);
     bounds.right = Math.max(bounds.right, x);
     bounds.top = Math.min(bounds.top, y);
@@ -389,12 +448,19 @@ export function assessRidges(image, { local = false } = {}) {
   const enoughSurface = (coverage >= 0.34 && centralCoverage >= 0.45)
     || (coverage >= 0.27 && centralCoverage >= 0.57);
   const flowSpread = 1 - Math.hypot(axisX, axisY) / Math.max(1, region.length);
+  // A whorl can change direction around a softer centre. Independent regular
+  // ridges in all four quarters support a clear view of the recorded surface.
+  const acrossQuarters = Boolean(pad) && flowSpread >= 0.12
+    && eligibleByQuarter.every((n, q) => n >= 4 && hitsByQuarter[q] >= Math.max(3, 0.15 * n));
+  const broadDetail = acrossQuarters && coverage >= 0.25 && centralCoverage >= 0.10;
+  const distributed = acrossQuarters && coverage >= 0.38 && centralCoverage >= 0.22
+    && (groups[0]?.length || 0) >= 0.18 * eligible;
   const spreadAcrossPad = (bounds.right - bounds.left) * step >= 0.27 * width
     || (bounds.bottom - bounds.top) * step >= 0.28 * height;
   const multiplePatches = (groups[1]?.length || 0) >= 3 && spreadAcrossPad;
   const localEvidence = region.length >= 7 && (groups[0]?.length || 0) >= 4
     && coverage >= 0.018 && (centralHits >= 2 || multiplePatches) && flowSpread >= 0.025;
-  const ok = local ? localEvidence : region.length >= 10 && enoughSurface && flowSpread >= 0.018
+  const ok = local ? localEvidence : region.length >= 10 && (enoughSurface || distributed) && flowSpread >= 0.018
     && (bounds.right - bounds.left + 1) * step >= width * 0.38
     && (bounds.bottom - bounds.top + 1) * step >= height * 0.38;
   if (!ok) {
@@ -441,7 +507,7 @@ export function assessRidges(image, { local = false } = {}) {
     }
   }
   periods.sort((a, b) => a - b);
-  return { ok, reason: local ? 'limited' : 'ready', score, width, height, columns, rows, support, bounds, step,
+  return { ok, reason: local && !distributed ? 'limited' : 'ready', score, width, height, columns, rows, support, bounds, step, broadDetail,
     period: periods[Math.floor(periods.length / 2)] };
 }
 
@@ -456,12 +522,15 @@ function cameraMatte(image, pad) {
         matte[i] = clamp((1 - radius) / 0.08, 0, 1);
         continue;
       }
-      const mx = (pad.x + u * pad.width) * pad.maskWidth - 0.5;
-      const my = (pad.y + v * pad.height) * pad.maskHeight - 0.5;
-      const alpha = sample(pad.mask, pad.maskWidth, pad.maskHeight, mx, my);
+      const alpha = padWeight(pad, u, v);
       if (!alpha) continue;
       const k = 4 * i, sum = data[k] + data[k + 1] + data[k + 2];
       const lit = clamp((sum - 0.88 * pad.minIntensity) / (0.22 * pad.minIntensity), 0, 1);
+      if (pad.neutral) {
+        const upper = Number.isFinite(pad.maxIntensity) ? clamp((1.05 * pad.maxIntensity - sum) / (0.10 * pad.maxIntensity), 0, 1) : 1;
+        matte[i] = alpha * lit * upper;
+        continue;
+      }
       const tint = Math.max(Math.abs(data[k] / (sum || 1) - pad.red) / 0.085,
         Math.abs(data[k + 1] / (sum || 1) - pad.green) / 0.065);
       matte[i] = alpha * lit * clamp((1.20 + 0.35 * alpha - tint) / 0.35, 0, 1);
@@ -551,7 +620,6 @@ export function enhanceThumbPhoto(image, assessment, pad = null) {
   const power = summedArea(weighted, width, height);
   const powerRadius = Math.ceil(2.15 * period);
   const tone = new Uint8ClampedArray(gray.length), opacity = new Uint8ClampedArray(gray.length);
-  const noiseFloor = 2.25;
   const cropLeft = pad?.x > 0, cropRight = pad && pad.x + pad.width < 1 - 1e-6;
   const cropTop = pad?.y > 0, cropBottom = pad && pad.y + pad.height < 1 - 1e-6;
   for (let y = 0; y < height; y++) {
@@ -568,6 +636,9 @@ export function enhanceThumbPhoto(image, assessment, pad = null) {
       const areaWidth = (cropRight ? x + powerRadius + 1 : right) - (cropLeft ? x - powerRadius : left);
       const coverage = area / (areaWidth * areaHeight);
       const edge = clamp((coverage - 0.82) / 0.17, 0, 1);
+      // Bright skin can retain a weak signal in the direction of the ridges.
+      // Leave the noise floor high wherever the gradients have no alignment.
+      const noiseFloor = pad?.washedOut ? 2.25 - 1.15 * coherence[i] : 2.25;
       const signal = energy / (energy + noiseFloor * noiseFloor);
       tone[i] = 127.5 * (1 + Math.tanh((detail[i] / (0.70 * Math.sqrt(energy) + noiseFloor) + 0.12) / 0.63));
       opacity[i] = 255 * matte[i] * edge * signal * (0.40 + 0.60 * coherence[i]);

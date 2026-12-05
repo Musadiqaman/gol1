@@ -15,6 +15,8 @@ import {
 
 const hints = {
   align: ['Centre the finger pad inside the oval and hold still.', 'انگوٹھے کا نرم حصہ دائرے کے بیچ میں رکھیں۔'],
+  framing: ['Place the thumb against a plain background so its edges are visible.', 'انگوٹھا سادہ پس منظر کے سامنے رکھیں تاکہ کنارے صاف نظر آئیں۔'],
+  closeUp: ['Ridges visible in this close-up. Move back a little for the whole pad.', 'قریب سے لکیریں نظر آ رہی ہیں۔ پورا نشان لینے کے لیے ذرا پیچھے ہٹیں۔'],
   ink: ['Centre the full ink print inside the oval.', 'کاغذ کا پورا نشان دائرے کے بیچ میں رکھیں۔'],
   ready: ['Ridge lines are visible. Hold still and take the photo.', 'لکیریں نظر آ رہی ہیں۔ ہاتھ ساکن رکھ کر تصویر لیں۔'],
   limited: ['Some ridge lines are visible. Tap to capture and review.', 'کچھ لکیریں نظر آ رہی ہیں۔ تصویر لے کر نشان دیکھیں۔'],
@@ -399,6 +401,7 @@ export function Camera({ kind, onCapture, onClose }) {
     const key = retryReason || liveHint;
     const message = hints[printMode === 'thumb' && key === 'detail' ? 'thumbReview' : key];
     const limited = review.current?.quality.reason === 'limited';
+    const closeUp = Boolean(review.current?.closeUp);
     const hasPrint = Boolean(review.current?.impression);
     const canAttach = hasPrint || Boolean(showOriginal && review.current?.canKeepPhoto);
     let note = ['Check the ridge lines before using this print.', 'نشان استعمال کرنے سے پہلے باریک لکیریں دیکھ لیں۔'];
@@ -406,6 +409,13 @@ export function Camera({ kind, onCapture, onClose }) {
       note = canAttach
         ? ['Original thumb photo. Review it before attaching.', 'یہ انگوٹھے کی اصل تصویر ہے۔ لگانے سے پہلے اسے دیکھ لیں۔']
         : ['Photo captured. The ridge detail is too faint. Try another photo.', 'تصویر لے لی گئی ہے۔ لکیریں بہت مدھم ہیں۔ دوبارہ تصویر لیں۔'];
+      if (review.current?.quality.reason === 'framing') note = hints.framing;
+    } else if (closeUp) {
+      note = limited && !review.current?.quality.broadDetail
+        ? ['Close-up. Some lines are faint. Move back to include the whole thumb pad.', 'یہ قریب کی تصویر ہے۔ کچھ لکیریں مدھم ہیں۔ پورا نشان لینے کے لیے ذرا پیچھے ہٹیں۔']
+        : ['Ridges visible across this close-up. Move back for the whole thumb pad.', 'قریب کی تصویر میں جگہ جگہ لکیریں نظر آ رہی ہیں۔ پورا نشان لینے کے لیے ذرا پیچھے ہٹیں۔'];
+    } else if (limited && review.current?.washedOut) {
+      note = ['Partial print. Glare hides detail in the centre. Try soft light from one side.', 'نشان ادھورا ہے۔ چمک سے بیچ کی لکیریں مدھم ہیں۔ ایک طرف سے نرم روشنی ڈالیں۔'];
     } else if (limited) {
       note = ['Partial print. Only some lines are clear in this photo.', 'نشان ادھورا ہے۔ اس تصویر میں کچھ لکیریں ہی صاف ہیں۔'];
     }
@@ -599,8 +609,8 @@ export function Camera({ kind, onCapture, onClose }) {
                   {canAttach && (
                     <button className="btn primary" type="button" disabled={processing} onClick={acceptCapture}>
                       <Check size={20} />
-                      <strong>{showOriginal ? 'Use thumb photo' : limited ? 'Use partial print' : 'Use this print'}</strong>
-                      <span lang="ur" dir="rtl">{showOriginal ? 'انگوٹھے کی تصویر لگائیں' : limited ? 'ادھورا نشان لگائیں' : 'یہ نشان استعمال کریں'}</span>
+                      <strong>{showOriginal ? 'Use thumb photo' : closeUp ? 'Use close-up' : limited ? 'Use partial print' : 'Use this print'}</strong>
+                      <span lang="ur" dir="rtl">{showOriginal ? 'انگوٹھے کی تصویر لگائیں' : closeUp ? 'قریب کا نشان لگائیں' : limited ? 'ادھورا نشان لگائیں' : 'یہ نشان استعمال کریں'}</span>
                     </button>
                   )}
                   {hasPrint && review.current.original && (
