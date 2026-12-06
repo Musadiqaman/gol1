@@ -65,7 +65,7 @@ function sample(grid, width, height, x, y) {
 
 // Touching skin can have the same colour as the thumb. Follow the outline
 // outwards from the centre instead of keeping every connected skin pixel.
-function followPad(mask, width, height, seed) {
+function followPad(mask, width, height, seed, data) {
   const cx = seed % width, cy = Math.floor(seed / width);
   function span(x, y, dx, dy) {
     let length = 1;
@@ -89,11 +89,32 @@ function followPad(mask, width, height, seed) {
   const maxStep = Math.max(2, Math.round(diameter * 0.10));
   const result = new Uint8Array(mask.length);
 
+  function colourStep(axis, cross, direction) {
+    const inner = 4 * offset(axis, cross - 2 * direction);
+    const farInner = 4 * offset(axis, cross - 3 * direction);
+    const here = 4 * offset(axis, cross), beyond = 4 * offset(axis, cross + direction);
+    for (let c = 0; c < 3; c++) {
+      const ref = (data[inner + c] + data[farInner + c]) * 0.5;
+      const delta = data[here + c] - ref;
+      const limit = Math.max(18, 0.19 * ref);
+      if (Math.abs(delta) > limit && Math.sign(delta) * (data[beyond + c] - ref) > limit) return true;
+    }
+    return false;
+  }
+
   function edge(axis, anchor, direction) {
     let last = anchor;
     for (let p = anchor + direction; p >= 0 && p < crossSize; p += direction) {
       if (mask[offset(axis, p)]) last = p;
       else if (Math.abs(p - last) > gap) break;
+    }
+    // Cloth can pass the broad skin-colour test. Look for its edge in the
+    // outer part of this span so a highlight near the centre cannot split it.
+    const spanLength = Math.abs(last - anchor);
+    const first = Math.max(3, Math.floor(spanLength * 0.40));
+    for (let d = first; d < spanLength; d++) {
+      const cross = anchor + direction * d;
+      if (colourStep(axis, cross, direction)) return cross - direction;
     }
     return last;
   }
@@ -122,6 +143,7 @@ function followPad(mask, width, height, seed) {
 // is distinguishable from its surroundings. A missing colour cue is fine.
 export function findThumbPad({ width, height, data }) {
   const red = [], green = [], intensity = [];
+  let highlights = 0;
   const index = (x, y) => (y * width + x) * 4;
   for (let y = Math.floor(0.33 * height); y <= 0.62 * height; y += 2) {
     for (let x = Math.floor(0.4 * width); x <= 0.60 * width; x += 2) {
@@ -129,6 +151,8 @@ export function findThumbPad({ width, height, data }) {
       const sum = data[i] + data[i + 1] + data[i + 2];
       if (sum < 45) continue;
       intensity.push(sum);
+      if (sum >= 709 && Math.max(data[i], data[i + 1], data[i + 2]) >= 247
+        && Math.min(data[i], data[i + 1], data[i + 2]) >= 222) highlights++;
       red.push(data[i] / sum);
       green.push(data[i + 1] / sum);
     }
@@ -196,7 +220,7 @@ export function findThumbPad({ width, height, data }) {
   for (let x = 0; x < width; x++) outsideAtBorder += 2 - connected[x] - connected[(height - 1) * width + x];
   for (let y = 1; y < height - 1; y++) outsideAtBorder += 2 - connected[y * width] - connected[y * width + width - 1];
   if (count < 0.09 * connected.length || outsideAtBorder < 0.05 * (width + height)) return null;
-  const { mask, vertical } = followPad(connected, width, height, seed);
+  const { mask, vertical } = followPad(connected, width, height, seed, data);
   let left = width, right = -1, top = height, bottom = -1, kept = 0;
   for (let p = 0; p < mask.length; p++) {
     if (!mask[p]) continue;
@@ -227,7 +251,7 @@ export function findThumbPad({ width, height, data }) {
     || Math.min(leftEdge, rightEdge) >= 0.5 * (bottom - top + 1);
   return { x: x / width, y: y / height, width: w / width, height: h / height,
     mask, maskWidth: width, maskHeight: height, red: r, green: g, minIntensity, maxIntensity, neutral, closeUp,
-    washedOut: neutral && centreLight >= 704 };
+    washedOut: (neutral && centreLight >= 704) || highlights >= 0.30 * intensity.length };
 }
 
 function padWeight(pad, u, v) {
@@ -546,10 +570,11 @@ function photoFlow(gray, matte, width, height, period) {
   const radius = Math.max(3, Math.round(0.85 * period));
   const columns = Math.ceil((width - 1) / step) + 1, rows = Math.ceil((height - 1) / step) + 1;
   const horizontal = new Float32Array(columns * rows), diagonal = new Float32Array(horizontal.length);
+  const reversals = new Float32Array(horizontal.length);
   for (let row = 0; row < rows; row++) {
     for (let col = 0; col < columns; col++) {
       const y = Math.min(height - 1, row * step), x = Math.min(width - 1, col * step);
-      let xx = 0, yy = 0, xy = 0, mass = 0;
+      let xx = 0, yy = 0, xy = 0, mass = 0, netX = 0, netY = 0, totalGradient = 0;
       for (let py = Math.max(1, y - radius); py <= Math.min(height - 2, y + radius); py += 2) {
         for (let px = Math.max(1, x - radius); px <= Math.min(width - 2, x + radius); px += 2) {
           const i = py * width + px;
@@ -558,15 +583,29 @@ function photoFlow(gray, matte, width, height, period) {
           xx += weight * gx * gx;
           yy += weight * gy * gy;
           xy += weight * gx * gy;
+          netX += weight * gx;
+          netY += weight * gy;
+          totalGradient += weight * (Math.abs(gx) + Math.abs(gy));
           mass += weight;
         }
       }
-      const energy = xx + yy + 0.4 * mass || 1;
+      // Remove the slope of the illumination before estimating the direction.
+      // A dim ridge can run across a much stronger gradient from the flash.
+      if (mass > 0) {
+        xx -= netX * netX / mass;
+        yy -= netY * netY / mass;
+        xy -= netX * netY / mass;
+      }
+      const energy = Math.max(0, xx + yy) + 0.25 * mass || 1;
       horizontal[row * columns + col] = (xx - yy) / energy;
       diagonal[row * columns + col] = 2 * xy / energy;
+      // Across ridges the intensity rises and falls. Along a silhouette or a
+      // smooth lighting gradient, even a strong gradient points just one way.
+      const balance = totalGradient > 0 ? 1 - (Math.abs(netX) + Math.abs(netY)) / totalGradient : 0;
+      reversals[row * columns + col] = clamp((balance - 0.08) / 0.68, 0, 1);
     }
   }
-  return { horizontal, diagonal, columns, rows, step };
+  return { horizontal, diagonal, reversals, columns, rows, step };
 }
 
 // The camera records uneven illumination on curved skin. Remove its local
@@ -582,7 +621,7 @@ export function enhanceThumbPhoto(image, assessment, pad = null) {
   const flow = photoFlow(gray, matte, width, height, period);
   const mass = summedArea(matte, width, height);
   const weighted = new Float32Array(gray.length);
-  const coherence = new Float32Array(gray.length);
+  const ridgeConfidence = new Float32Array(gray.length);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const i = y * width + x;
@@ -591,7 +630,7 @@ export function enhanceThumbPhoto(image, assessment, pad = null) {
       const a = sample(flow.horizontal, flow.columns, flow.rows, gx, gy);
       const b = sample(flow.diagonal, flow.columns, flow.rows, gx, gy);
       const strength = Math.hypot(a, b);
-      coherence[i] = strength;
+      ridgeConfidence[i] = Math.sqrt(strength) * sample(flow.reversals, flow.columns, flow.rows, gx, gy);
       if (strength > 0.02) {
         const angle = 0.5 * Math.atan2(b, a);
         const dx = -0.30 * period * Math.sin(angle), dy = 0.30 * period * Math.cos(angle);
@@ -638,10 +677,11 @@ export function enhanceThumbPhoto(image, assessment, pad = null) {
       const edge = clamp((coverage - 0.82) / 0.17, 0, 1);
       // Bright skin can retain a weak signal in the direction of the ridges.
       // Leave the noise floor high wherever the gradients have no alignment.
-      const noiseFloor = pad?.washedOut ? 2.25 - 1.15 * coherence[i] : 2.25;
+      const confidence = ridgeConfidence[i];
+      const noiseFloor = 2.15 - 1.30 * confidence;
       const signal = energy / (energy + noiseFloor * noiseFloor);
-      tone[i] = 127.5 * (1 + Math.tanh((detail[i] / (0.70 * Math.sqrt(energy) + noiseFloor) + 0.12) / 0.63));
-      opacity[i] = 255 * matte[i] * edge * signal * (0.40 + 0.60 * coherence[i]);
+      tone[i] = 127.5 * (1 + Math.tanh((detail[i] / (0.64 * Math.sqrt(energy) + noiseFloor) + 0.12) / 0.63));
+      opacity[i] = 255 * matte[i] * edge * signal * (0.30 + 0.70 * confidence);
     }
   }
   return { width, height, tone, opacity };

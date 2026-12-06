@@ -14,18 +14,16 @@ import {
 } from '../lib/fingerprintCapture.js';
 
 const hints = {
-  align: ['Centre the finger pad inside the oval and hold still.', 'انگوٹھے کا نرم حصہ دائرے کے بیچ میں رکھیں۔'],
-  framing: ['Place the thumb against a plain background so its edges are visible.', 'انگوٹھا سادہ پس منظر کے سامنے رکھیں تاکہ کنارے صاف نظر آئیں۔'],
-  closeUp: ['Ridges visible in this close-up. Move back a little for the whole pad.', 'قریب سے لکیریں نظر آ رہی ہیں۔ پورا نشان لینے کے لیے ذرا پیچھے ہٹیں۔'],
-  ink: ['Centre the full ink print inside the oval.', 'کاغذ کا پورا نشان دائرے کے بیچ میں رکھیں۔'],
-  ready: ['Ridge lines are visible. Hold still and take the photo.', 'لکیریں نظر آ رہی ہیں۔ ہاتھ ساکن رکھ کر تصویر لیں۔'],
-  limited: ['Some ridge lines are visible. Tap to capture and review.', 'کچھ لکیریں نظر آ رہی ہیں۔ تصویر لے کر نشان دیکھیں۔'],
-  thumbReview: ['Hold still and tap to capture. You can inspect the photo after capture.', 'ہاتھ ساکن رکھ کر تصویر لیں۔ پھر تصویر میں نشان دیکھیں۔'],
-  detail: ['The fine lines are not visible. Use side lighting. If blurry, move back a little and let the camera focus.', 'باریک لکیریں نظر نہیں آ رہیں۔ روشنی ایک طرف سے ڈالیں اور دھندلا ہو تو ذرا پیچھے ہٹ کر فوکس ہونے دیں۔'],
-  partial: ['Only a small patch has visible lines. Centre the pad, keep it flat and hold still.', 'صرف تھوڑے سے حصے پر لکیریں ہیں۔ نشان والا حصہ سیدھا اور درمیان میں رکھیں۔'],
-  resolution: ['This frame has too few pixels. Take a close-up with the phone camera below.', 'اس تصویر کی ریزولوشن کم ہے۔ نیچے والا بٹن دبا کر موبائل کیمرے سے قریب کی تصویر لیں۔'],
-  dark: ['The centre is too dark to see lines. Add soft light from one side.', 'درمیان میں روشنی کم ہے۔ ایک طرف سے نرم روشنی ڈالیں۔'],
-  glare: ['The centre is washed out. Tilt the light or the thumb until fine lines are visible.', 'درمیان میں چمک بہت زیادہ ہے۔ روشنی کا زاویہ بدلیں تاکہ لکیریں نظر آئیں۔'],
+  align: 'Centre the finger pad inside the oval and hold still.',
+  framing: 'Place the thumb against a plain background so its edges are visible.',
+  closeUp: 'Ridges visible in this close-up. Move back a little for the whole pad.',
+  ready: 'Ridge lines are visible. Hold still and take the photo.',
+  limited: 'Some ridge lines are visible. Tap to capture and review.',
+  partial: 'Only a small patch has visible lines. Centre the pad, keep it flat and hold still.',
+  resolution: 'This frame has too few pixels. Take a close-up with the phone camera below.',
+  dark: 'The centre is too dark to see lines. Add soft light from one side.',
+  glare: 'The centre is washed out. Tilt the light or the thumb until fine lines are visible.',
+  detail: 'Hold still and tap to capture. You can inspect the photo afterwards.',
 };
 
 function waitForVideoMetadata(videoElement, timeoutMs = 8000) {
@@ -87,7 +85,6 @@ export function Camera({ kind, onCapture, onClose }) {
   const [processing, setProcessing] = useState(false);
   const [inverted, setInverted] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
-  const [printMode, setPrintMode] = useState('thumb');
   const [liveHint, setLiveHint] = useState('align');
   const [retryReason, setRetryReason] = useState('');
   const [lightingHint, setLightingHint] = useState('');
@@ -220,7 +217,7 @@ export function Camera({ kind, onCapture, onClose }) {
     function check() {
       if (capturing.current || document.hidden || !video.current) return;
       try {
-        const result = checkLiveFrame(video.current, oval.current, printMode);
+        const result = checkLiveFrame(video.current, oval.current);
         if (result) {
           setLiveHint(result.reason);
           if (result.ok) setRetryReason('');
@@ -231,7 +228,7 @@ export function Camera({ kind, onCapture, onClose }) {
     }
     const timer = window.setInterval(check, 1200);
     return () => window.clearInterval(timer);
-  }, [isThumb, live, ready, processing, blob, printMode]);
+  }, [isThumb, live, ready, processing, blob]);
 
   function showBlob(next) {
     const nextUrl = next ? URL.createObjectURL(next) : '';
@@ -260,8 +257,8 @@ export function Camera({ kind, onCapture, onClose }) {
     setRetryReason('');
     setLightingHint('');
     try {
-      const frame = file ? await fromCloseUp(file, printMode) : await bestCameraFrame(
-        video.current, oval.current, stream.current?.getVideoTracks()[0], current, printMode,
+      const frame = file ? await fromCloseUp(file) : await bestCameraFrame(
+        video.current, oval.current, stream.current?.getVideoTracks()[0], current,
       );
       if (!current() || !frame) return;
       const result = await finishImpression(frame);
@@ -291,7 +288,7 @@ export function Camera({ kind, onCapture, onClose }) {
     stopLive();
     setError('');
     setRetryReason('');
-    setLiveHint(printMode === 'ink' ? 'ink' : 'align');
+    setLiveHint('align');
     nativeInput.current.value = '';
     nativeInput.current.click();
   }
@@ -362,15 +359,6 @@ export function Camera({ kind, onCapture, onClose }) {
     }
   }
 
-  function changePrintMode(nextMode) {
-    if (capturing.current) return;
-    setPrintMode(nextMode);
-    setLiveHint(nextMode === 'ink' ? 'ink' : 'align');
-    setRetryReason('');
-    setError('');
-    setLightingHint('');
-  }
-
   function retake() {
     if (capturing.current) return;
     operation.current++;
@@ -380,7 +368,7 @@ export function Camera({ kind, onCapture, onClose }) {
     setError('');
     setRetryReason('');
     setLightingHint('');
-    setLiveHint(printMode === 'ink' ? 'ink' : 'align');
+    setLiveHint('align');
     setInverted(false);
     setReady(false);
     setLive(true);
@@ -392,32 +380,30 @@ export function Camera({ kind, onCapture, onClose }) {
     if (isThumb && !(review.current?.impression || (showOriginal && review.current?.canKeepPhoto))) return;
     const suffix = blob.type === 'image/png' ? 'png' : 'jpg';
     const fileName = (isThumb && showOriginal ? 'thumb-photo' : kind) + '-' + Date.now() + '.' + suffix;
-    const source = isThumb && printMode === 'ink' ? 'ink' : 'camera';
-    onCapture(new File([blob], fileName, { type: blob.type }), source);
+    onCapture(new File([blob], fileName, { type: blob.type }), 'camera');
     onClose();
   }
 
   if (isThumb) {
-    const key = retryReason || liveHint;
-    const message = hints[printMode === 'thumb' && key === 'detail' ? 'thumbReview' : key];
+    const message = hints[retryReason || liveHint] || hints.align;
     const limited = review.current?.quality.reason === 'limited';
     const closeUp = Boolean(review.current?.closeUp);
     const hasPrint = Boolean(review.current?.impression);
     const canAttach = hasPrint || Boolean(showOriginal && review.current?.canKeepPhoto);
-    let note = ['Check the ridge lines before using this print.', 'نشان استعمال کرنے سے پہلے باریک لکیریں دیکھ لیں۔'];
+    let note = 'Check the ridge lines before using this print.';
     if (showOriginal) {
       note = canAttach
-        ? ['Original thumb photo. Review it before attaching.', 'یہ انگوٹھے کی اصل تصویر ہے۔ لگانے سے پہلے اسے دیکھ لیں۔']
-        : ['Photo captured. The ridge detail is too faint. Try another photo.', 'تصویر لے لی گئی ہے۔ لکیریں بہت مدھم ہیں۔ دوبارہ تصویر لیں۔'];
+        ? 'Original thumb photo. Review it before attaching.'
+        : 'Photo captured. The ridge detail is too faint. Try another photo.';
       if (review.current?.quality.reason === 'framing') note = hints.framing;
     } else if (closeUp) {
       note = limited && !review.current?.quality.broadDetail
-        ? ['Close-up. Some lines are faint. Move back to include the whole thumb pad.', 'یہ قریب کی تصویر ہے۔ کچھ لکیریں مدھم ہیں۔ پورا نشان لینے کے لیے ذرا پیچھے ہٹیں۔']
-        : ['Ridges visible across this close-up. Move back for the whole thumb pad.', 'قریب کی تصویر میں جگہ جگہ لکیریں نظر آ رہی ہیں۔ پورا نشان لینے کے لیے ذرا پیچھے ہٹیں۔'];
+        ? 'Close-up. Some lines are faint. Move back to include the whole thumb pad.'
+        : 'Ridges visible across this close-up. Move back for the whole thumb pad.';
     } else if (limited && review.current?.washedOut) {
-      note = ['Partial print. Glare hides detail in the centre. Try soft light from one side.', 'نشان ادھورا ہے۔ چمک سے بیچ کی لکیریں مدھم ہیں۔ ایک طرف سے نرم روشنی ڈالیں۔'];
+      note = 'Partial print. Glare hides detail in the centre. Try soft light from one side.';
     } else if (limited) {
-      note = ['Partial print. Only some lines are clear in this photo.', 'نشان ادھورا ہے۔ اس تصویر میں کچھ لکیریں ہی صاف ہیں۔'];
+      note = 'Partial print. Only some lines are clear in this photo.';
     }
     return (
       <Modal
@@ -432,17 +418,11 @@ export function Camera({ kind, onCapture, onClose }) {
           .thumb-camera-modal .modal-header { display:none !important; }
           .thumb-camera-modal .modal-body.thumb-screen-body { display:block; min-height:100%; padding:calc(env(safe-area-inset-top, 0px) + 10px) 16px calc(env(safe-area-inset-bottom, 0px) + 16px); background:#000; color:#fff; }
           .thumb-camera-workflow { display:flex; flex-direction:column; gap:15px; width:100%; min-height:calc(100dvh - 28px); color:#fff; }
-          .thumb-screen-header { display:grid; grid-template-columns:44px 1fr 44px; align-items:center; min-height:66px; gap:8px; }
+          .thumb-screen-header { display:grid; grid-template-columns:44px 1fr 44px; align-items:center; min-height:48px; gap:8px; }
           .thumb-screen-heading { text-align:center; min-width:0; }
           .thumb-screen-heading h2 { margin:0; color:#fff; font-family:Georgia, 'Times New Roman', serif; font-size:clamp(23px, 5vw, 30px); font-weight:500; line-height:1.15; }
-          .thumb-screen-heading p { margin:5px 0 0; color:#fff; font-family:'Noto Nastaliq Urdu','Noto Naskh Arabic',serif; font-size:20px; line-height:1.6; }
           .thumb-screen-icon { display:grid; place-items:center; width:42px; height:42px; padding:0; border:0; border-radius:50%; color:#fff; background:transparent; cursor:pointer; }
           .thumb-screen-icon:disabled { opacity:.55; cursor:default; }
-          .thumb-mode-tabs { display:grid; grid-template-columns:1fr 1fr; width:min(100%, 520px); margin:0 auto 2px; border:1px solid #8a8a8a; border-radius:50px; overflow:hidden; }
-          .thumb-mode-tabs button { min-height:62px; padding:7px 10px; border:0; background:#050505; color:#fff; font-size:15px; line-height:1.2; }
-          .thumb-mode-tabs button.selected { background:#dfb12b; color:#17130a; }
-          .thumb-mode-tabs strong { display:block; font-size:15px; font-weight:600; }
-          .thumb-mode-tabs small { display:block; margin-top:4px; font-family:'Noto Nastaliq Urdu','Noto Naskh Arabic',serif; font-size:14px; line-height:1.35; }
           .thumb-camera-stage { position:relative; width:calc(100% + 32px); height:clamp(380px, 52dvh, 820px); margin:0 -16px; overflow:hidden; background:#111; }
           .thumb-camera-stage video { display:block; width:100%; height:100%; object-fit:cover; object-position:center center; }
           .thumb-camera-stage::after { content:""; position:absolute; inset:0; pointer-events:none; background:linear-gradient(180deg,rgba(0,0,0,.55),transparent 26%,transparent 74%,rgba(0,0,0,.42)); }
@@ -455,13 +435,10 @@ export function Camera({ kind, onCapture, onClose }) {
           .thumb-native p { margin:5px 0 0; color:#ddd; font-size:13px; }
           .thumb-stage-instruction { position:absolute; z-index:3; top:20px; left:50%; transform:translateX(-50%); width:90%; text-align:center; color:#fff; text-shadow:0 2px 8px #000; pointer-events:none; }
           .thumb-stage-instruction strong { display:block; font-size:clamp(17px, 4vw, 22px); font-weight:700; line-height:1.3; }
-          .thumb-stage-instruction span { display:block; margin-top:5px; font-family:'Noto Nastaliq Urdu','Noto Naskh Arabic',serif; font-size:18px; line-height:1.6; }
           .thumb-stage-spinner { position:absolute; z-index:4; inset:0; display:grid; place-items:center; background:#0005; color:#fff; }
           .thumb-instruction-block { text-align:center; color:#d7d7d7; padding:0 4px; font-size:14px; line-height:1.55; }
           .thumb-instruction-block p { margin:0; }
-          .thumb-instruction-block .urdu { margin-top:5px; font-family:'Noto Nastaliq Urdu','Noto Naskh Arabic',serif; font-size:17px; line-height:1.8; }
           .thumb-capture-button { width:100%; min-height:64px; display:flex; align-items:center; justify-content:center; gap:10px; border:1px solid #e7bd38; border-radius:14px; background:#dfb12b; color:#17130a; font-size:19px; font-weight:800; cursor:pointer; box-shadow:0 5px 14px rgba(0,0,0,.28); }
-          .thumb-capture-button small { display:block; font-family:'Noto Nastaliq Urdu','Noto Naskh Arabic',serif; font-size:16px; font-weight:600; line-height:1.35; }
           .thumb-capture-button:disabled { opacity:.55; cursor:not-allowed; }
           .thumb-lighting-hint { margin-top:-7px; color:#e7c45d; text-align:center; font-size:12px; line-height:1.4; }
           .thumb-result-frame { display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr); width:100%; height:clamp(320px, 52dvh, 820px); min-height:320px; padding:10px; overflow:hidden; border-radius:22px; background:#fff; }
@@ -474,10 +451,8 @@ export function Camera({ kind, onCapture, onClose }) {
           .thumb-result-note.good svg { color:#71e0a5; }
           .thumb-result-note.poor svg { color:#ff8e83; }
           .thumb-result-note strong { display:block; font-size:15px; font-weight:500; }
-          .thumb-result-note .urdu { display:block; margin-top:5px; font-family:'Noto Nastaliq Urdu','Noto Naskh Arabic',serif; font-size:17px; line-height:1.7; }
           .thumb-result-actions { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
           .thumb-result-actions .btn { min-height:60px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; padding:8px 10px; border-radius:13px; white-space:normal; text-align:center; font-size:15px; line-height:1.2; }
-          .thumb-result-actions .btn span { display:block; font-family:'Noto Nastaliq Urdu','Noto Naskh Arabic',serif; font-size:15px; line-height:1.5; }
           .thumb-camera-modal .thumb-result-actions .btn.secondary { border:1px solid #aaa; background:#050505; color:#fff; }
           .thumb-camera-modal .thumb-result-actions .btn.primary { border:1px solid #e7bd38; background:#dfb12b; color:#17130a; }
           .thumb-camera-error { margin:0 0 2px; }
@@ -492,7 +467,6 @@ export function Camera({ kind, onCapture, onClose }) {
           }
           @media (max-height:700px) {
             .thumb-camera-workflow { gap:10px; }
-            .thumb-screen-header { min-height:54px; }
           }
           @media (max-width:800px) and (max-height:700px) {
             .thumb-camera-stage { height:43dvh; min-height:250px; }
@@ -524,7 +498,6 @@ export function Camera({ kind, onCapture, onClose }) {
               </button>
               <div className="thumb-screen-heading">
                 <h2>Thumb impression</h2>
-                <p lang="ur" dir="rtl">انگوٹھے کا نشان</p>
               </div>
               <button
                 type="button"
@@ -537,33 +510,6 @@ export function Camera({ kind, onCapture, onClose }) {
               </button>
             </header>
 
-            {!blob && (
-              <div className="thumb-mode-tabs" role="tablist" aria-label="Fingerprint capture type">
-                <button
-                  type="button"
-                  role="tab"
-                  disabled={processing}
-                  aria-selected={printMode === 'thumb'}
-                  className={printMode === 'thumb' ? 'selected' : ''}
-                  onClick={() => changePrintMode('thumb')}
-                >
-                  <strong>Thumb</strong>
-                  <small lang="ur" dir="rtl">انگوٹھا</small>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  disabled={processing}
-                  aria-selected={printMode === 'ink'}
-                  className={printMode === 'ink' ? 'selected' : ''}
-                  onClick={() => changePrintMode('ink')}
-                >
-                  <strong>Ink print on paper</strong>
-                  <small lang="ur" dir="rtl">کاغذ پر سیاہی کا نشان</small>
-                </button>
-              </div>
-            )}
-
             {error && <div className="thumb-camera-error"><Notice error>{error}</Notice></div>}
 
             <div className="thumb-camera-stage" aria-label={status} style={{ display: blob || !live ? 'none' : 'block' }}>
@@ -571,16 +517,7 @@ export function Camera({ kind, onCapture, onClose }) {
               {ready && (
                 <>
                   <div className="thumb-stage-instruction">
-                    <strong>
-                      {printMode === 'ink'
-                        ? 'Place the ink print inside the oval'
-                        : 'Place the thumb inside the oval'}
-                    </strong>
-                    <span lang="ur" dir="rtl">
-                      {printMode === 'ink'
-                        ? 'کاغذ پر لگے نشان کو دائرے کے اندر رکھیں'
-                        : 'انگوٹھا دائرے کے اندر رکھیں'}
-                    </span>
+                    <strong>Place the thumb inside the oval</strong>
                   </div>
                   <div ref={oval} className={'thumb-live-oval' + (liveHint === 'ready' ? ' in-focus' : '')} />
                 </>
@@ -595,35 +532,28 @@ export function Camera({ kind, onCapture, onClose }) {
                 </div>
                 <div className={'thumb-result-note ' + (showOriginal || limited ? 'review' : 'good')} role="status">
                   {showOriginal || limited ? <CameraIcon size={25} /> : <Check size={27} />}
-                  <div>
-                    <strong>{note[0]}</strong>
-                    <span className="urdu" lang="ur" dir="rtl">{note[1]}</span>
-                  </div>
+                  <strong>{note}</strong>
                 </div>
                 <div className="thumb-result-actions">
                   <button className="btn secondary" type="button" disabled={processing} onClick={retake}>
                     <RotateCcw size={19} />
                     <strong>Try again</strong>
-                    <span lang="ur" dir="rtl">دوبارہ کوشش کریں</span>
                   </button>
                   {canAttach && (
                     <button className="btn primary" type="button" disabled={processing} onClick={acceptCapture}>
                       <Check size={20} />
                       <strong>{showOriginal ? 'Use thumb photo' : closeUp ? 'Use close-up' : limited ? 'Use partial print' : 'Use this print'}</strong>
-                      <span lang="ur" dir="rtl">{showOriginal ? 'انگوٹھے کی تصویر لگائیں' : closeUp ? 'قریب کا نشان لگائیں' : limited ? 'ادھورا نشان لگائیں' : 'یہ نشان استعمال کریں'}</span>
                     </button>
                   )}
                   {hasPrint && review.current.original && (
                     <button className="btn secondary" type="button" disabled={processing} onClick={switchPhoto}>
                       <strong>{showOriginal ? 'View enhanced print' : 'View original photo'}</strong>
-                      <span lang="ur" dir="rtl">{showOriginal ? 'واضح کیا ہوا نشان دیکھیں' : 'اصل تصویر دیکھیں'}</span>
                     </button>
                   )}
                   {!showOriginal && hasPrint && (
                     <button className="btn secondary" type="button" disabled={processing} onClick={swapPolarity}>
                       <Sun size={18} />
                       <strong>Swap black and white</strong>
-                      <span lang="ur" dir="rtl">سیاہ اور سفید بدلیں</span>
                     </button>
                   )}
                 </div>
@@ -632,8 +562,7 @@ export function Camera({ kind, onCapture, onClose }) {
               <>
                 <div className={'thumb-instruction-block' + (retryReason ? ' thumb-retry' : '')} role="status">
                   {retryReason && <strong><AlertCircle size={17} /> Print could not be captured.</strong>}
-                  <p>{message[0]}</p>
-                  <p className="urdu" lang="ur" dir="rtl">{message[1]}</p>
+                  <p>{message}</p>
                 </div>
                 {live && !error ? (
                   <button
@@ -643,10 +572,7 @@ export function Camera({ kind, onCapture, onClose }) {
                     onClick={() => captureThumb()}
                   >
                     {processing ? <Spinner /> : <CameraIcon size={23} />}
-                    <span>
-                      {processing ? 'Checking ridge detail…' : 'Take photo now'}
-                      <small lang="ur" dir="rtl">{processing ? 'لکیریں دیکھی جا رہی ہیں' : 'ابھی تصویر لیں'}</small>
-                    </span>
+                    {processing ? 'Checking ridge detail…' : 'Take photo now'}
                   </button>
                 ) : (
                   <button type="button" className="btn secondary" disabled={processing} onClick={retake}>
@@ -672,7 +598,6 @@ export function Camera({ kind, onCapture, onClose }) {
                     <CameraIcon size={17} /> {processing && !live ? 'Checking photo…' : 'Take or choose a close-up photo'}
                   </button>
                   <p>On a phone, centre the whole print in the photo and tap it to focus.</p>
-                  <p lang="ur" dir="rtl">موبائل پر پورا نشان تصویر کے بیچ رکھیں اور اس پر ٹیپ کر کے فوکس کریں۔</p>
                 </div>
                 {lightingHint && <div className="thumb-lighting-hint">{lightingHint}</div>}
               </>
